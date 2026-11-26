@@ -277,9 +277,9 @@ Làm mục 5 (benchmark scaling) trước, rồi để 3 instance và quay lại
 
 Lưu ảnh vào `screenshots/` ở gốc repo.
 
-- [ ] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals) — http://localhost:3000 (admin/admin) → `screenshots/grafana-dashboard.png`
-- [ ] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian) — http://localhost:16686, service `observable-agent`, sắp xếp *Longest First* → `screenshots/jaeger-slow-trace.png`
-- [ ] Một trace lỗi trong Jaeger (có event `exception`) — Tags `error=true` → `screenshots/jaeger-error-trace.png`
+- [X] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals) — http://localhost:3000 (admin/admin) → `screenshots/grafana-dashboard.png`
+- [X] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian) — http://localhost:16686, service `observable-agent`, sắp xếp *Longest First* → `screenshots/jaeger-slow-trace.png`
+- [X] Một trace lỗi trong Jaeger (có event `exception`) — Tags `error=true` → `screenshots/jaeger-error-trace.png`
 - [ ] Trang Alerts của Prometheus với ít nhất **2** alert cùng **firing** — http://localhost:9090/alerts → `screenshots/prometheus-alert-firing.png`
 
 ### 4.2 Thí nghiệm "phá hệ thống"
@@ -304,7 +304,7 @@ docker unpause k5-day14-observability-agent-1     # trả lại sau khi xong
 | A | `MOCK_ERROR_RATE=0.2` | | | |
 | B | `MOCK_SLOW_RATE=0.3` | | | |
 | C | `LLM_MODEL=mock-llm-large` | | | |
-| D | `docker pause` 1 instance | | | |
+| D | `docker pause` 1 instance | `AgentInstanceDown` (instance `172.18.0.7:8000`) | 41 s (pause 23:42:47 → `up=0` 23:42:50 → pending 23:42:58 → firing 23:43:28). Hết firing 23:45:22, ~5 s sau khi unpause | **Instances up** (3 → 2) và **Requests/s theo instance** (đường của agent-1 rơi về 0, traffic dồn sang 2 instance còn lại) |
 | E | `AGENT_VERSION=v1` | | | |
 
 **Thí nghiệm E không làm alert nào firing. Bạn sẽ phát hiện loại sự cố này trong production bằng cách nào?**
@@ -315,28 +315,30 @@ docker unpause k5-day14-observability-agent-1     # trả lại sau khi xong
 
 Chọn 1 trace chậm nhất bạn tìm được:
 
-- `trace_id`: ...
-- Tổng thời gian: ... ms
-- Span chiếm nhiều thời gian nhất: ... (... ms, ...%)
+- `trace_id`: `6faffb513239f19aa5beed85e96e3117`
+- Tổng thời gian: 1724.7 ms (span gốc `POST /ask`)
+- Span chiếm nhiều thời gian nhất: `chat mock-llm-small` (1696.8 ms, 98.4%). `agent.retrieve_context` chỉ mất 26.0 ms → request chậm do bước gọi LLM, không phải do retrieval.
 - Dòng log tương ứng (grep theo `trace_id`):
 
 ```bash
-docker compose -p k5-day14-observability logs agent | grep <trace_id>
+docker compose -p k5-day14-observability logs agent | grep 6faffb513239f19aa5beed85e96e3117
 ```
 ```json
-
+{"ts": "2026-11-26T16:30:38.096981+00:00", "level": "INFO", "service": "observable-agent", "instance": "02b36b87dcd4", "event": "llm_call", "trace_id": "6faffb513239f19aa5beed85e96e3117", "span_id": "5207a18a7aa62a26", "request_id": "f0d8f14bcc30", "model": "mock-llm-small", "agent_version": "v2", "input_tokens": 95, "output_tokens": 55, "cost_usd": 4.7e-05, "llm_ms": 1696.7}
+{"ts": "2026-11-26T16:30:38.097434+00:00", "level": "INFO", "service": "observable-agent", "instance": "02b36b87dcd4", "event": "http_request", "trace_id": "6faffb513239f19aa5beed85e96e3117", "span_id": "5207a18a7aa62a26", "request_id": "f0d8f14bcc30", "method": "POST", "route": "/ask", "status": 200, "ms": 1724.2}
 ```
 
 Trace lỗi (cho ảnh `jaeger-error-trace.png`):
 
-- `trace_id`: ...
+- `trace_id`: `e5215747ac897194d1be5f7077351430` (872.0 ms, HTTP 503)
+- 3/4 span bị đánh dấu lỗi: `POST /ask`, `agent.run` và `chat mock-llm-small` (849.3 ms). Span LLM có event `exception` với message `LLMError: Upstream LLM error: 503 Service Unavailable (mock)`. `agent.retrieve_context` (21.3 ms) chạy bình thường → lỗi nằm ở bước gọi LLM.
 - Dòng log tương ứng:
 
 ```bash
-docker compose -p k5-day14-observability logs agent | grep llm_error | grep <trace_id>
+docker compose -p k5-day14-observability logs agent | grep llm_error | grep e5215747ac897194d1be5f7077351430
 ```
 ```json
-
+{"ts": "2026-11-26T16:36:38.693865+00:00", "level": "INFO", "service": "observable-agent", "instance": "02b36b87dcd4", "event": "llm_error", "trace_id": "e5215747ac897194d1be5f7077351430", "span_id": "c84c5cd6a7a771eb", "request_id": "1d2161a1d14e", "error": "Upstream LLM error: 503 Service Unavailable (mock)"}
 ```
 
 ---
