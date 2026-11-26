@@ -182,18 +182,49 @@ def handle_sigterm(signum, frame):
     """
     logger.info(f"Received signal {signum} — uvicorn will handle graceful shutdown")
 
+def shutdown_handler(signum, frame):
+    """
+    Handle SIGTERM from container orchestrator.
 
-signal.signal(signal.SIGTERM, handle_sigterm)
-signal.signal(signal.SIGINT, handle_sigterm)
+    Hàm này chạy trong event loop nên KHÔNG được block (không time.sleep, không sys.exit),
+    nếu không các request đang chạy sẽ bị treo theo.
+
+    1. Stop accepting new requests: _is_ready = False → /ready và /ask trả 503,
+       load balancer ngừng route traffic vào instance này.
+    2. Finish current requests: uvicorn chờ request đang chạy xong
+       (tối đa timeout_graceful_shutdown giây).
+    3. Close connections: phần Shutdown trong lifespan() chạy sau đó.
+    4. Exit: uvicorn tự thoát sau khi lifespan xong.
+    Bước 2-4 được kích hoạt bởi GracefulServer.handle_exit bên dưới.
+    """
+    global _is_ready
+    _is_ready = False
+    logger.info(
+        f"Received signal {signal.Signals(signum).name}: stop accepting new requests, "
+        f"{_in_flight_requests} in-flight request(s) will be finished first"
+    )
+
+
+class GracefulServer(uvicorn.Server):
+    """
+    uvicorn tự cài signal handler riêng khi khởi động, nên signal.signal(...) gọi
+    ở cấp module sẽ bị ghi đè. Override handle_exit để shutdown_handler luôn chạy
+    trước khi uvicorn bắt đầu graceful shutdown (cho cả SIGTERM và Ctrl+C).
+    """
+
+    def handle_exit(self, sig, frame):
+        shutdown_handler(sig, frame)
+        super().handle_exit(sig, frame)
 
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 8000))
     logger.info(f"Starting agent on port {port}")
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host="0.0.0.0",
         port=port,
         # ✅ Cho phép graceful shutdown
         timeout_graceful_shutdown=30,
     )
+    GracefulServer(config).run()
