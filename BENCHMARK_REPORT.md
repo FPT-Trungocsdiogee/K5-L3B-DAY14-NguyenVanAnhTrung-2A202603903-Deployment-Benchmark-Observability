@@ -254,7 +254,11 @@ exit code: 1
 
 **Nhận xét về trade-off chất lượng / chi phí / latency giữa v1 và v2:**
 
-`<nhận xét của bạn: v2 tốn bao nhiêu token/câu so với v1, cost/câu đúng thay đổi thế nào, vì sao "cost / câu đúng" công bằng hơn "cost / câu">`
+- **Chất lượng:** v2 có bước retrieval (RAG) nên accuracy tăng từ 4.3 % lên 91.3 %, và lên 100 % sau khi bổ sung 2 entry vào knowledge base. v1 không có context, nên chỉ trả lời đúng câu basic-01 nhờ câu trả lời dựng sẵn.
+- **Token và chi phí:** context được chèn vào prompt khiến v2 tốn khoảng **1.9 lần** token mỗi câu (109.1 so với 56.6). Vì vậy tổng cost cũng tăng khoảng 1.9 lần (0.000762 so với 0.000397 USD). Sau khi sửa KB, cost tăng thêm khoảng 6 % (115.7 token/câu), vì 2 câu trước đây không có context giờ đã có.
+- **Cost / câu đúng:** chỉ số này lại giảm khoảng **11 lần** (0.000397 → 0.0000363 → 0.0000352 USD). "Cost / câu" chỉ cho biết mỗi câu tốn bao nhiêu tiền, kể cả khi câu trả lời sai và vô dụng. Theo chỉ số đó, v1 trông rẻ hơn, nhưng gần như toàn bộ số tiền v1 bỏ ra đều tạo ra câu trả lời sai. "Cost / câu đúng" đo chi phí để có được một kết quả dùng được, nên công bằng hơn khi so hai phiên bản có chất lượng khác nhau.
+- **Latency:** retrieval cộng thêm khoảng 20–30 ms ở p50 (159 → 184–186 ms). Riêng p95 của v1 (1507.7 ms) cao vì 2/23 câu (reliability-01, scaling-01) rơi vào nhóm request bị mock làm chậm (`MOCK_SLOW_RATE`). Đây là may rủi do mẫu nhỏ, không phải vì v1 chậm hơn.
+- **Kết luận:** v2 đáng để trả gấp khoảng 2 lần chi phí token, vì chất lượng tăng từ gần 0 lên 100 % với latency gần như không đổi. Quality gate trong CI giữ cho mức accuracy này không bị tụt ở các lần sửa KB sau.
 
 ---
 
