@@ -380,9 +380,18 @@ docker compose -p k5-day14-observability down -v
 ## 6. Kết luận
 
 - 3 điều bạn học được về benchmark & observability:
-  1. ...
-  2. ...
-  3. ...
+  1. **Phải đo bằng percentile và quét nhiều mức tải, không dùng một con số trung bình.** Ở mục 2.1, p50 gần như đứng yên (~190 ms) từ c=1 đến c=50, nhưng p99 luôn khoảng 1.7 s vì 3 % request bị mock làm chậm. Average che mất nhóm người dùng chịu trễ đó. Quét concurrency mới thấy được "điểm gãy": một process bão hoà ở khoảng 100 req/s từ c=50, và tới c=100 thì p95 nhảy lên 1417 ms, vượt SLO. Một lần đo ở một mức tải duy nhất sẽ không thấy giới hạn này.
+  2. **Benchmark hiệu năng không thay được benchmark chất lượng.** Agent v1 có latency tốt và rẻ hơn mỗi câu, nhưng accuracy chỉ 4.3 %. Với hai phiên bản chất lượng khác nhau, "cost / câu đúng" công bằng hơn "cost / câu" (v2 rẻ hơn khoảng 11 lần theo chỉ số này). Eval trên golden dataset cần chạy như một quality gate trong CI (exit code 1 khi accuracy thấp hoặc có regression) để chặn thay đổi làm tụt chất lượng trước khi merge.
+  3. **Metrics, trace và log mỗi loại trả lời một câu hỏi khác nhau, và phải nối được với nhau qua `trace_id`.** Metrics và alert cho biết *có chuyện* (`AgentInstanceDown` firing sau 41 s ở thí nghiệm D). Trace cho biết *chậm/lỗi ở đâu* (span `chat mock-llm-small` chiếm 98.4 % của trace 1.7 s, retrieval chỉ 26 ms). Log có `trace_id` cho biết *chi tiết* (model, token, cost, message lỗi). Ngoài ra, alert chỉ dựa trên tín hiệu hạ tầng (lỗi, latency, instance down) sẽ bỏ sót lỗi chất lượng như thí nghiệm E: hệ thống vẫn trả 200 nhanh nhưng câu trả lời sai.
+
 - Nếu đưa agent này lên production thật, bạn sẽ thêm metric / alert nào nữa?
 
-...
+| Metric / alert | Cách làm | Bắt được sự cố gì |
+|---|---|---|
+| **Online eval (canary)** | Job chạy định kỳ (vd 10 phút) gửi một phần golden dataset vào production, xuất gauge `agent_eval_accuracy`; alert khi < 80 % trong 2 lần chạy liên tiếp | Lỗi chất lượng như thí nghiệm E (rollback nhầm v1, KB hỏng, prompt bị sửa sai) mà các alert hạ tầng không thấy |
+| **Retrieval hit ratio** | Dùng metric có sẵn `agent_retrieval_total{result}`; alert khi tỉ lệ `hit` giảm mạnh so với baseline 1 ngày trước | KB bị mất/lỗi, hoặc người dùng hỏi chủ đề mới chưa có trong KB |
+| **Phiên bản không đồng nhất** | Từ `agent_info`, alert khi `count(count by (version) (agent_info)) > 1` kéo dài quá thời gian rollout | Deploy dở dang hoặc một replica chạy sai version |
+| **SLO burn rate nhiều cửa sổ** | Thay ngưỡng cố định bằng alert theo tốc độ đốt error budget (vd 14.4× trên cửa sổ 1h + 5m để page, 6× trên 6h + 30m để tạo ticket) | Báo nhanh khi sự cố nặng, ít báo nhầm khi chỉ có vài lỗi lẻ như 1 % lỗi của mock |
+| **Lỗi / latency riêng của LLM provider** | Alert trên `llm_requests_total` theo status và p95 của `llm_request_duration_seconds`, tách khỏi HTTP | Phân biệt lỗi do provider (span LLM chiếm 98 % thời gian) với lỗi do code agent, để biết nên failover sang model khác hay rollback |
+| **Saturation** | Theo dõi `agent_in_flight_requests` mỗi instance; alert / autoscale khi gần mức bão hoà đo được ở mục 2.1 (~50 request đồng thời mỗi process) | Báo trước khi p95 vượt SLO như ở c=100, thay vì chờ latency đã hỏng |
+| **Token / request và cost / câu đúng** | Gauge từ `llm_tokens_total` chia cho số request; kết hợp với online eval để tính cost / câu đúng | Prompt phình to (chèn quá nhiều context) làm chi phí tăng mà chất lượng không tăng |
