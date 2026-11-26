@@ -50,19 +50,22 @@ for c in 1 10 50 100; do
 done
 ```
 ```text
-
+c=1   : 300 req, 72.95 s, 4.11 req/s,   err 0.00% {'200': 300},           p50=189.3 p90=215.4 p95=219.8  p99=1707.5  → p95 PASS, err PASS
+c=10  : 300 req,  8.24 s, 36.4 req/s,   err 1.67% {'200': 295, '503': 5}, p50=190.5 p90=213.2 p95=217.6  p99=1695.6  → p95 PASS, err PASS
+c=50  : 300 req,  2.84 s, 105.63 req/s, err 1.67% {'200': 295, '503': 5}, p50=195.5 p90=223.0 p95=236.9  p99=1697.8  → p95 PASS, err PASS
+c=100 : 300 req,  2.95 s, 101.54 req/s, err 1.00% {'200': 297, '503': 3}, p50=253.9 p90=1273.9 p95=1416.7 p99=1750.5 → p95 FAIL, err PASS
 ```
 
 | Concurrency | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Error rate | SLO |
 |---|---|---|---|---|---|---|
-| 1 | | | | | | |
-| 10 | | | | | | |
-| 50 | | | | | | |
-| 100 | | | | | | |
+| 1 | 4.11 | 189.3 | 219.8 | 1707.5 | 0.00 % | ✅ PASS |
+| 10 | 36.40 | 190.5 | 217.6 | 1695.6 | 1.67 % | ✅ PASS |
+| 50 | 105.63 | 195.5 | 236.9 | 1697.8 | 1.67 % | ✅ PASS |
+| 100 | 101.54 | 253.9 | 1416.7 | 1750.5 | 1.00 % | ❌ FAIL (p95) |
 
 **Nhận xét:** RPS có tăng tuyến tính theo concurrency không? Vì sao?
 
-`<nhận xét của bạn>`
+RPS tăng gần tuyến tính đến c=10 (4.1 → 36.4 req/s, đúng định luật Little), vì mock LLM dùng `asyncio.sleep` nên event loop không tốn CPU khi chờ; nhưng từ c=50 trở đi RPS bão hoà ở khoảng 100 req/s. Nguyên nhân là app chỉ chạy 1 process / 1 event loop, phần xử lý CPU (JSON, log, metrics) chạy tuần tự trên một core, lại phải tranh CPU với load tester, nên ở c=100 request xếp hàng và p95 tăng lên 1417 ms, vượt SLO 500 ms; muốn tăng throughput phải scale ngang (thêm worker / replica). p99 khoảng 1.7 s và error rate 0–1.67% ở mọi mức concurrency không phụ thuộc vào tải, mà do mock cố ý tạo ra (`MOCK_SLOW_RATE` = 3% thêm 1500 ms, `MOCK_ERROR_RATE` = 1% trả 503).
 
 ### 2.2 Tail latency
 
@@ -89,9 +92,9 @@ Xong thì bật lại v2 bình thường (`AGENT_VERSION=v2 PORT=8002 python app
 
 | `MOCK_SLOW_RATE` | avg (ms) | p95 (ms) | p99 (ms) |
 |---|---|---|---|
-| 0 | | | |
-| 0.03 (mặc định) | | | |
-| 0.1 | | | |
+| 0 |186.6 |214.5 |221.0|
+| 0.03 (mặc định) |238.5 |218.1 |1714.0 |
+| 0.1 |309.4|1678.5|1708.5 |
 
 **Nhận xét:** Chỉ số nào nhạy nhất với request chậm? Vì sao SLO không nên đặt theo average?
 
@@ -107,7 +110,36 @@ python eval/run_eval.py --url http://localhost:8001 --out reports/eval_v1.json
 python eval/run_eval.py --url http://localhost:8002 --out reports/eval_v2.json --baseline reports/eval_v1.json
 ```
 ```text
+🧪 Eval agent tại http://localhost:8001
+  ✅ basic-01 1.00 | ❌ docker-01 0.33 | ❌ 21 câu còn lại score=0.00
+  EVAL REPORT — agent v1
+  Accuracy      : 4.3%  (1/23)
+  Errors        : 0
+  Latency (ms)  : p50=159.1  p95=1507.7
+  Avg tokens    : 56.6
+  Total cost    : $0.000397   (cost / câu đúng: $0.00039735)
+  Theo category : benchmark 0/3, cost 0/1, deployment 1/3, docker 0/2,
+                  observability 0/6, reliability 0/3, scaling 0/3, security 0/2
+  Quality gate (accuracy ≥ 80%, không regression): ❌ FAIL
+💾 Đã lưu report: reports/eval_v1.json
 
+🧪 Eval agent tại http://localhost:8002
+  ✅ 21/23 câu score=1.00 | ❌ security-02 0.00 | ❌ scaling-03 0.00
+  EVAL REPORT — agent v2
+  Accuracy      : 91.3%  (21/23)
+  Errors        : 0
+  Latency (ms)  : p50=186.1  p95=213.2
+  Avg tokens    : 109.1
+  Total cost    : $0.000762   (cost / câu đúng: $0.00003627)
+  Theo category : benchmark 3/3, cost 1/1, deployment 3/3, docker 2/2,
+                  observability 6/6, reliability 3/3, scaling 2/3, security 1/2
+  So sánh với baseline (agent v1):
+    Accuracy           4.3%  → 91.3%     (+87.0 điểm %)
+    Latency p95 (ms)   1507.7 → 213.2    (-1294.5)
+    Avg tokens / câu   56.6  → 109.1     (+52.5)
+    Tổng cost (USD)    0.000397 → 0.000762 (+0.000365)
+    Câu được cải thiện: 20 | Câu bị regression: 0
+  Quality gate (accuracy ≥ 80%, không regression): ✅ PASS
 ```
 
 Sau khi sửa `KNOWLEDGE_BASE` (đã sửa sẵn trong `develop/utils/mock_llm.py`, xem bảng dưới): **tắt rồi bật lại agent v2** (app không tự nạp lại code), rồi chạy eval cuối:
@@ -115,23 +147,39 @@ Sau khi sửa `KNOWLEDGE_BASE` (đã sửa sẵn trong `develop/utils/mock_llm.p
 python eval/run_eval.py --url http://localhost:8002 --min-accuracy 1.0 --baseline reports/eval_v2.json --out reports/eval_v2_fixed.json
 ```
 ```text
-
+🧪 Eval agent tại http://localhost:8002
+  ✅ 23/23 câu score=1.00 (security-02, scaling-03 đã đúng)
+  EVAL REPORT — agent v2
+  Accuracy      : 100.0%  (23/23)
+  Errors        : 0
+  Latency (ms)  : p50=183.9  p95=216.5
+  Avg tokens    : 115.7
+  Total cost    : $0.000808   (cost / câu đúng: $0.00003515)
+  Theo category : benchmark 3/3, cost 1/1, deployment 3/3, docker 2/2,
+                  observability 6/6, reliability 3/3, scaling 3/3, security 2/2
+  So sánh với baseline (agent v2):
+    Accuracy           91.3%  → 100.0%    (+8.7 điểm %)
+    Latency p95 (ms)   213.2  → 216.5     (+3.3)
+    Avg tokens / câu   109.1  → 115.7     (+6.6)
+    Tổng cost (USD)    0.000762 → 0.000808 (+0.000046)
+    Câu được cải thiện: 2 | Câu bị regression: 0
+  Quality gate (accuracy ≥ 100%, không regression): ✅ PASS
 ```
 
 | Chỉ số | Agent v1 | Agent v2 | Agent v2 (sau khi sửa KB) |
 |---|---|---|---|
-| Accuracy | | | |
-| Avg tokens / câu | | | |
-| Tổng cost (USD) | | | |
-| Cost / câu đúng (USD) | | | |
-| Quality gate | PASS / FAIL | PASS / FAIL | PASS / FAIL |
+| Accuracy | 4.3 % (1/23) | 91.3 % (21/23) | 100.0 % (23/23) |
+| Avg tokens / câu | 56.6 | 109.1 | 115.7 |
+| Tổng cost (USD) | 0.000397 | 0.000762 | 0.000808 |
+| Cost / câu đúng (USD) | 0.00039735 | 0.00003627 | 0.00003515 |
+| Quality gate | ❌ FAIL | ✅ PASS | ✅ PASS (ngưỡng 100 %) |
 
 **Những câu v2 trả lời sai ban đầu và cách bạn sửa:**
 
 | ID | Keyword bị thiếu | Bạn đã sửa gì |
 |---|---|---|
-| security-02 | `<lấy từ eval_v2.json>` | Thêm entry kích hoạt bởi `jwt`, `api key`, `xác thực`: so sánh API key (chuỗi cố định, phải tra cứu, không tự hết hạn) với JWT (token tự chứa thông tin, có chữ ký số, tự hết hạn theo `exp`) |
-| scaling-03 | `<lấy từ eval_v2.json>` | Thêm entry kích hoạt bởi `hpa`, `horizontal pod autoscaler`, `kubernetes`: HPA scale theo CPU, memory hoặc custom metrics |
+| security-02 | `token`, `hết hạn`, `chữ ký` | Thêm entry kích hoạt bởi `jwt`, `api key`, `xác thực`: so sánh API key (chuỗi cố định, phải tra cứu, không tự hết hạn) với JWT (token tự chứa thông tin, có chữ ký số, tự hết hạn theo `exp`) |
+| scaling-03 | `cpu`, `memory`, `custom metrics` | Thêm entry kích hoạt bởi `hpa`, `horizontal pod autoscaler`, `kubernetes`: HPA scale theo CPU, memory hoặc custom metrics |
 
 Trước khi chạy lại eval, đã kiểm tra các từ kích hoạt mới không xuất hiện trong câu hỏi nào khác của `golden_dataset.jsonl`, để entry mới không "cướp" retrieval của câu đang đúng (tránh regression).
 
@@ -142,6 +190,64 @@ python eval/run_eval.py --url http://localhost:8001 --baseline reports/eval_v2.j
 ```
 ```text
 
+🧪 Eval agent tại http://localhost:8001
+
+  ✅ basic-01         score=1.00    165.3ms
+  ❌ docker-01        score=0.33    154.2ms
+  ❌ docker-02        score=0.00    181.5ms
+  ❌ probe-01         score=0.00    139.6ms
+  ❌ probe-02         score=0.00    156.5ms
+  ❌ reliability-01   score=0.00    165.5ms
+  ❌ config-01        score=0.00    181.0ms
+  ❌ security-01      score=0.00    148.6ms
+  ❌ security-02      score=0.00    160.3ms
+  ❌ scaling-01       score=0.00    184.9ms
+  ❌ scaling-02       score=0.00    175.8ms
+  ❌ scaling-03       score=0.00   1664.9ms
+  ❌ bench-01         score=0.00    168.0ms
+  ❌ bench-02         score=0.00    187.1ms
+  ❌ obs-01           score=0.00    157.1ms
+  ❌ obs-02           score=0.00    170.1ms
+  ❌ obs-03           score=0.00    175.2ms
+  ❌ obs-04           score=0.00    185.9ms
+  ❌ obs-05           score=0.00    187.1ms
+  ❌ obs-06           score=0.00    132.5ms
+  ❌ slo-01           score=0.00    165.5ms
+  ❌ cost-01          score=0.00    152.9ms
+  ❌ cloud-01         score=0.00    165.3ms
+
+══════════════════════════════════════════════════════════
+  EVAL REPORT — agent v1
+══════════════════════════════════════════════════════════
+  Accuracy      : 4.3%  (1/23)
+  Errors        : 0
+  Latency (ms)  : p50=165.5  p95=187.1
+  Avg tokens    : 57.4
+  Total cost    : $0.000408   (cost / câu đúng: $0.00040815)
+  Theo category :
+    - benchmark      0/3  (0%)
+    - cost           0/1  (0%)
+    - deployment     1/3  (33%)
+    - docker         0/2  (0%)
+    - observability  0/6  (0%)
+    - reliability    0/3  (0%)
+    - scaling        0/3  (0%)
+    - security       0/2  (0%)
+
+  📊 So sánh với baseline (agent v2)
+  Chỉ số                    Baseline    Hiện tại        Thay đổi
+  Accuracy                     91.3%        4.3%    -87.0 điểm %
+  Latency p95 (ms)             213.2       187.1           -26.1
+  Avg tokens / câu             109.1        57.4           -51.7
+  Tổng cost (USD)           0.000762    0.000408       -0.000354
+
+  ✨ Câu được cải thiện : 0
+  ⚠️  Câu bị regression : 20 ['docker-01', 'docker-02', 'probe-01', 'probe-02', 'reliability-01', 'config-01', 'security-01', 'scaling-01', 'scaling-02', 'bench-01', 'bench-02', 'obs-01', 'obs-02', 'obs-03', 'obs-04', 'obs-05', 'obs-06', 'slo-01', 'cost-01', 'cloud-01']
+──────────────────────────────────────────────────────────
+  Quality gate (accuracy ≥ 80%, không regression): ❌ FAIL
+══════════════════════════════════════════════════════════
+
+exit code: 1
 ```
 
 `run_eval.py` thoát với exit code 1 khi accuracy < `--min-accuracy` hoặc có câu bị regression so với baseline. Job `.github/workflows/eval-quality-gate.yml` chạy lệnh này trên mỗi pull request đổi code agent; exit code ≠ 0 làm job fail, và khi bật branch protection *Require status checks to pass* cho job này thì PR không merge được.
